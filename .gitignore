@@ -6,3 +6,9 @@ __pycache__/
 output/resumes/*.docx
 output/*.log
 
+.env.*
+!.env.example
+output/outbox/
+output/checkpoints.sqlite*
+.pytest_cache/
+.ruff_cache/

@@ -1,11 +1,12 @@
 """
 General-purpose utility functions.
 """
+import functools
 import os
 import re
 import time
-import functools
-from typing import Callable, TypeVar, Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from utils.logger import get_logger
 

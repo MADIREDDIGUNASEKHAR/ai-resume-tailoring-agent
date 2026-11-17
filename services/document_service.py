@@ -8,16 +8,15 @@ Responsible for:
 """
 import os
 import re
-from datetime import datetime
 
 from docx import Document
-from docx.shared import Pt, RGBColor, Inches
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Inches, Pt, RGBColor
 
 from config.settings import settings
 from models.job_model import Job
-from utils.logger import get_logger
 from utils.helpers import ensure_dir, sanitize_filename
+from utils.logger import get_logger
 
 logger = get_logger(__name__)
 

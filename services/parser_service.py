@@ -74,7 +74,7 @@ def _read_json(path: str) -> list[dict[str, Any]]:
       - A JSON object with a top-level list key (e.g. {"jobs": […]})
     """
     logger.info(f"Reading JSON file: {path}")
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
 
     if isinstance(data, list):
@@ -109,7 +109,7 @@ def parse_jobs() -> list[Job]:
             company = str(record.get("company", "")).strip()
             description = str(record.get("description", "")).strip()
 
-            url = id_to_url.get(job_id, "")
+            url = id_to_url.get(job_id, "") or str(record.get("url", "") or "").strip()
             if not url:
                 logger.warning(
                     f"Job id={job_id} ('{title}' @ '{company}') has no URL in Excel. "
@@ -128,6 +128,8 @@ def parse_jobs() -> list[Job]:
                 company=company,
                 description=description,
                 url=url,
+                requirements=[str(r) for r in record.get("requirements", []) or []],
+                nice_to_have=[str(r) for r in record.get("nice_to_have", []) or []],
             )
             jobs.append(job)
             logger.debug(f"Merged {job}")

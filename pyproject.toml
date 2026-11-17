@@ -1,0 +1,17 @@
+[project]
+name = "nextroundai"
+version = "0.2.0"
+description = "LangGraph agent that tailors resumes per job with self-scoring, a fabrication guardrail and human approval."
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv", "frontend", "output"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

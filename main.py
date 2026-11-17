@@ -1,156 +1,184 @@
 """
 main.py
 -------
-Entry point for the AI Resume Tailoring Agent.
+CLI runner for NextRoundAI (LangGraph resume tailoring agent).
 
-Flow:
-  1. Load and validate environment variables.
-  2. Parse & merge job data (Excel + JSON).
-  3. Read the candidate's base resume.
-  4. For each job (independently):
-       a. Call Gemini to produce a tailored resume.
-       b. Save the tailored resume as a DOCX file.
-       c. Send an application email with the resume attached.
-  5. Print a final summary of successes and failures.
+For each job (independently):
+  analyze -> tailor -> score -> (revise loop) -> fabrication check
+  -> PAUSE for human approval in the terminal -> save DOCX -> send email
+     (DRY_RUN=true by default: the email is saved as an .eml draft, not sent).
+
+Each job runs on its own checkpointed thread (thread_id = job id). Choosing
+[s]kip leaves a job paused at the approval step; the next `python main.py`
+resumes it from the checkpoint instead of starting over.
 """
 import sys
-from dataclasses import dataclass, field
+import textwrap
+from typing import Any
 
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command
+from pydantic import BaseModel
+
+from agent.graph import build_graph, pending_interrupt, run_status, thread_config
+from agent.schemas import ApprovalDecision
+from agent.state import initial_state
 from config.settings import settings
 from models.job_model import Job
+from services.document_service import read_resume
 from services.parser_service import parse_jobs
-from services.document_service import read_resume, save_resume
-from services.llm_service import tailor_resume
-from services.email_service import send_application_email
 from utils.logger import get_logger
 
 logger = get_logger("main")
 
 
-@dataclass
-class JobResult:
+class JobResult(BaseModel):
     job: Job
-    success: bool = False
-    resume_path: str = ""
+    status: str = "not_started"
+    match_score: int | None = None
+    revision_count: int = 0
+    resume_path: str | None = None
+    email_status: str | None = None
     error: str = ""
 
 
-def process_job(job: Job, resume_text: str) -> JobResult:
-    """
-    Process a single job end-to-end.
-    All exceptions are caught here so a failure never aborts the pipeline.
-    """
+# ── Terminal approval prompt ─────────────────────────────────────────────────
+
+
+def _print_review(payload: dict[str, Any]) -> None:
+    job = payload.get("job", {})
+    feedback = payload.get("score_feedback") or {}
+    report = payload.get("fabrication_report") or {}
+    bar = "─" * 70
+    print(f"\n{bar}\nREVIEW: Job {job.get('id')} | {job.get('title')} @ {job.get('company')}")
+    print(bar)
+    print(f"Match score     : {payload.get('match_score')}/100  (revisions: {payload.get('revision_count')})")
+    print(f"Missing keywords: {', '.join(feedback.get('missing_keywords', [])) or '-'}")
+    if report.get("passed"):
+        print("Fabrication     : ✓ passed (nothing unsupported found)")
+    else:
+        flagged = {k: v for k, v in report.items() if isinstance(v, list) and v}
+        print("Fabrication     : ⚠ FLAGGED — items not found in the original resume:")
+        for key, items in flagged.items():
+            print(f"                  {key}: {', '.join(items)}")
+    preview = (payload.get("tailored_resume") or "").splitlines()[:15]
+    print(f"{bar}\n" + "\n".join(preview) + ("\n…" if len(preview) == 15 else ""))
+    print(bar)
+
+
+def prompt_for_decision(payload: dict[str, Any]) -> ApprovalDecision | None:
+    """Ask the reviewer. Returns None to leave the run paused (skip).
+    Non-interactive input (EOF) is treated as skip — never as approval."""
+    _print_review(payload)
+    while True:
+        try:
+            choice = input(
+                "[a]pprove & send   [r]eject   [v]iew full resume   [s]kip (keep paused) > "
+            ).strip().lower()
+        except EOFError:
+            print("\nNo interactive input available; leaving job paused.")
+            return None
+        if choice in {"a", "approve"}:
+            return ApprovalDecision(approved=True)
+        if choice in {"r", "reject"}:
+            try:
+                reason = input("Reason (optional) > ").strip() or None
+            except EOFError:
+                reason = None
+            return ApprovalDecision(approved=False, reason=reason)
+        if choice in {"v", "view"}:
+            print("\n" + textwrap.indent(payload.get("tailored_resume") or "", "  ") + "\n")
+            continue
+        if choice in {"s", "skip"}:
+            return None
+        print("Please enter a, r, v or s.")
+
+
+# ── Per-job processing ───────────────────────────────────────────────────────
+
+
+def process_job(graph: CompiledStateGraph, job: Job, resume_text: str) -> JobResult:
+    """Run (or resume) one job through the graph. Never raises."""
     result = JobResult(job=job)
-
-    # ── Step 1: Tailor resume via LLM ────────────────────────────────────────
+    thread_id = str(job.id)
+    config = thread_config(thread_id)
     try:
-        logger.info(f"[Job {job.id}] Tailoring resume …")
-        tailored_text = tailor_resume(resume_text, job)
-    except Exception as exc:
-        result.error = f"LLM error: {exc}"
-        logger.error(f"[Job {job.id}] {result.error}", exc_info=True)
-        return result
+        if pending_interrupt(graph, thread_id) is not None:
+            logger.info(f"[Job {job.id}] Resuming run paused at human approval (checkpoint).")
+        else:
+            graph.invoke(initial_state(job.model_dump(), resume_text), config)
 
-    # ── Step 2: Save tailored DOCX ────────────────────────────────────────────
-    try:
-        logger.info(f"[Job {job.id}] Saving DOCX …")
-        result.resume_path = save_resume(tailored_text, job)
-    except Exception as exc:
-        result.error = f"Document save error: {exc}"
-        logger.error(f"[Job {job.id}] {result.error}", exc_info=True)
-        return result
+        while (payload := pending_interrupt(graph, thread_id)) is not None:
+            decision = prompt_for_decision(payload)
+            if decision is None:
+                logger.info(f"[Job {job.id}] Left paused; re-run main.py to resume.")
+                break
+            graph.invoke(Command(resume=decision.model_dump()), config)
 
-    # ── Step 3: Send email ────────────────────────────────────────────────────
-    try:
-        logger.info(f"[Job {job.id}] Sending email …")
-        send_application_email(job, result.resume_path)
-    except Exception as exc:
-        # Email failure is logged but does NOT invalidate the saved resume
-        result.error = f"Email error (resume saved OK): {exc}"
+        values = graph.get_state(config).values
+        result.status = run_status(graph, thread_id)
+        result.match_score = values.get("match_score")
+        result.revision_count = values.get("revision_count", 0)
+        result.resume_path = values.get("output_path")
+        result.email_status = values.get("email_status")
+        result.error = "; ".join(values.get("errors") or [])
+    except Exception as exc:  # noqa: BLE001 - isolate each job
+        result.status = "failed"
+        result.error = f"Unexpected error: {exc}"
         logger.error(f"[Job {job.id}] {result.error}", exc_info=True)
-        # Mark partial success so we still report the saved file
-        result.success = True
-        return result
-
-    result.success = True
     return result
 
 
 def print_summary(results: list[JobResult]) -> None:
-    """Print a human-readable run summary to stdout and the log."""
     border = "═" * 60
     logger.info(border)
-    logger.info("FINAL SUMMARY")
+    logger.info(f"FINAL SUMMARY  (DRY_RUN={settings.DRY_RUN})")
     logger.info(border)
-
-    successes = [r for r in results if r.success]
-    failures  = [r for r in results if not r.success]
-
-    logger.info(f"Total jobs   : {len(results)}")
-    logger.info(f"Succeeded    : {len(successes)}")
-    logger.info(f"Failed       : {len(failures)}")
-    logger.info("")
-
-    for r in successes:
-        status = "✓ OK" if not r.error else "✓ PARTIAL (email failed)"
-        logger.info(f"  {status}  | Job {r.job.id:>3} | {r.job.title} @ {r.job.company}")
+    for r in results:
+        score = f"{r.match_score}" if r.match_score is not None else "-"
+        logger.info(
+            f"  {r.status.upper():<17} | Job {r.job.id:>3} | score {score:>3} | "
+            f"revisions {r.revision_count} | {r.job.title} @ {r.job.company}"
+        )
         if r.resume_path:
-            logger.info(f"            → {r.resume_path}")
+            logger.info(f"{'':20}→ resume: {r.resume_path}")
+        if r.email_status:
+            logger.info(f"{'':20}→ email : {r.email_status}")
         if r.error:
-            logger.info(f"            ⚠  {r.error}")
-
-    for r in failures:
-        logger.info(f"  ✗ FAIL    | Job {r.job.id:>3} | {r.job.title} @ {r.job.company}")
-        logger.info(f"            → {r.error}")
-
+            logger.info(f"{'':20}✗ {r.error}")
     logger.info(border)
 
 
 def main() -> int:
-    """
-    Main pipeline. Returns 0 on full success, 1 if any job failed.
-    """
+    """Returns 0 if no job failed, 1 otherwise."""
     logger.info("═" * 60)
-    logger.info("AI Resume Tailoring Agent – starting")
+    logger.info(f"NextRoundAI – starting (model={settings.GROQ_MODEL}, DRY_RUN={settings.DRY_RUN})")
     logger.info("═" * 60)
 
-    # ── Validate environment ──────────────────────────────────────────────────
-    errors = settings.validate()
+    errors = settings.validate_runtime()
     if errors:
         for e in errors:
             logger.critical(e)
         logger.critical("Aborting: fix the issues above and re-run.")
         return 1
 
-    # ── Parse job data ────────────────────────────────────────────────────────
     try:
         jobs = parse_jobs()
-    except Exception as exc:
-        logger.critical(f"Failed to parse job data: {exc}", exc_info=True)
-        return 1
-
-    # ── Read base resume ──────────────────────────────────────────────────────
-    try:
         resume_text = read_resume()
     except Exception as exc:
-        logger.critical(f"Failed to read resume: {exc}", exc_info=True)
+        logger.critical(f"Failed to load inputs: {exc}", exc_info=True)
         return 1
 
-    logger.info(f"Processing {len(jobs)} job(s) …\n")
-
-    # ── Process each job independently ────────────────────────────────────────
+    graph = build_graph()
+    logger.info(f"Processing {len(jobs)} job(s) …")
     results: list[JobResult] = []
     for job in jobs:
-        logger.info(f"{'─' * 50}")
+        logger.info("─" * 50)
         logger.info(f"Processing job {job.id}: {job.title} @ {job.company}")
-        result = process_job(job, resume_text)
-        results.append(result)
+        results.append(process_job(graph, job, resume_text))
 
-    # ── Summary ───────────────────────────────────────────────────────────────
     print_summary(results)
-
-    any_failure = any(not r.success for r in results)
-    return 1 if any_failure else 0
+    return 1 if any(r.status == "failed" for r in results) else 0
 
 
 if __name__ == "__main__":

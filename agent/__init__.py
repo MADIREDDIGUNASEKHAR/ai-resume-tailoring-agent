@@ -1,0 +1,1 @@
+"""LangGraph resume tailoring agent."""
