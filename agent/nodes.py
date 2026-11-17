@@ -187,8 +187,25 @@ def make_nodes(llm: LLMClient, cfg: AgentConfig) -> dict[str, NodeFn]:
             unsupported_keywords=unsupported,
             summary=summary,
         )
-        logger.info(f"[Job {state['job'].get('id')}] score={ats['score']} | {summary}")
-        return {"match_score": ats["score"], "score_feedback": feedback.model_dump()}
+        job_id = state["job"].get("id")
+        logger.info(f"[Job {job_id}] score={ats['score']} | {summary}")
+
+        # Keep the best-scoring version: a revision that lowers the score is undone.
+        best_score = state.get("best_score")
+        if best_score is not None and ats["score"] < best_score and state.get("best_resume"):
+            logger.info(f"[Job {job_id}] revision scored lower ({ats['score']} < {best_score}); reverting")
+            return {
+                "tailored_resume": state["best_resume"],
+                "match_score": best_score,
+                "score_feedback": state.get("best_feedback"),
+            }
+        return {
+            "match_score": ats["score"],
+            "score_feedback": feedback.model_dump(),
+            "best_resume": state.get("tailored_resume"),
+            "best_score": ats["score"],
+            "best_feedback": feedback.model_dump(),
+        }
 
     @guarded("revise_resume")
     def revise_resume(state: AgentState) -> dict[str, Any]:
@@ -219,6 +236,12 @@ def make_nodes(llm: LLMClient, cfg: AgentConfig) -> dict[str, NodeFn]:
                     if feedback.get("actionable_keywords")
                     else ""
                 )
+                + (
+                    "Keep every one of these keywords, which already appear: "
+                    f"{', '.join(feedback.get('matched_keywords', []))}.\n"
+                    if feedback.get("matched_keywords")
+                    else ""
+                )
                 + "Improve relevance to the job by reordering and rephrasing only."
             )
         if forbidden:
@@ -237,6 +260,11 @@ def make_nodes(llm: LLMClient, cfg: AgentConfig) -> dict[str, NodeFn]:
         }
         if fabrication_mode:
             update["fabrication_revision_done"] = True
+            # The cleaned version becomes the new baseline; never revert to a
+            # higher-scoring version that contained fabricated items.
+            update["best_resume"] = None
+            update["best_score"] = None
+            update["best_feedback"] = None
         return update
 
     @guarded("fabrication_check")

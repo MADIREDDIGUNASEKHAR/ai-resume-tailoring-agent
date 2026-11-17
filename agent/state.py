@@ -18,6 +18,10 @@ class AgentState(TypedDict, total=False):
     revision_count: int
     # True once the single fabrication-driven revision has been used.
     fabrication_revision_done: bool
+    # Best-scoring version so far (a revision that scores lower is undone).
+    best_resume: str | None
+    best_score: int | None
+    best_feedback: dict[str, Any] | None
     approved: bool | None
     output_path: str | None
     email_status: str | None
@@ -37,6 +41,9 @@ def initial_state(job: dict[str, Any], resume_text: str) -> AgentState:
         fabrication_report=None,
         revision_count=0,
         fabrication_revision_done=False,
+        best_resume=None,
+        best_score=None,
+        best_feedback=None,
         approved=None,
         output_path=None,
         email_status=None,

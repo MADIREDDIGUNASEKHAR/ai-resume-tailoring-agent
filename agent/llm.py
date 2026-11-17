@@ -3,8 +3,12 @@
 Nodes depend on the small `LLMClient` protocol rather than on ChatGroq directly,
 so tests can inject a deterministic fake and the provider stays swappable.
 """
+import functools
+import re
+import time
+from collections.abc import Callable
 from functools import lru_cache
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -17,6 +21,7 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+R = TypeVar("R")
 
 
 class LLMClient(Protocol):
@@ -30,18 +35,62 @@ class LLMClient(Protocol):
 
 
 def _transient_errors() -> tuple[type[BaseException], ...]:
-    """Errors worth retrying: network/rate-limit/5xx and malformed structured output.
-    Auth / bad-request errors are not retried."""
+    """Errors worth retrying with exponential backoff: network/5xx and malformed
+    structured output. Rate limits are handled separately (see _rate_limited);
+    auth / bad-request errors are not retried."""
     import groq
 
     return (
         groq.APIConnectionError,
         groq.APITimeoutError,
-        groq.RateLimitError,
         groq.InternalServerError,
         OutputParserException,
         ValidationError,
     )
+
+
+_RETRY_IN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s", re.IGNORECASE)
+
+
+def rate_limit_wait_seconds(exc: Exception, default: float = 15.0, cap: float = 90.0) -> float:
+    """How long to wait after a 429: the `retry-after` header, else the
+    "try again in 1m2.5s" hint in the message, else *default*. Capped."""
+    wait: float | None = None
+    response = getattr(exc, "response", None)
+    header = response.headers.get("retry-after") if response is not None else None
+    if header:
+        try:
+            wait = float(header)
+        except ValueError:
+            wait = None
+    if wait is None:
+        m = _RETRY_IN.search(str(exc))
+        if m:
+            wait = int(m.group(1) or 0) * 60 + float(m.group(2))
+    return min(max(wait if wait is not None else default, 1.0) + 0.5, cap)
+
+
+def _rate_limited(fn: Callable[..., R], max_waits: int) -> Callable[..., R]:
+    """Retry on Groq 429s, sleeping as long as the API asks (per-minute token
+    limits need far longer waits than the generic exponential backoff)."""
+    import groq
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> R:
+        for attempt in range(1, max_waits + 2):
+            try:
+                return fn(*args, **kwargs)
+            except groq.RateLimitError as exc:
+                if attempt > max_waits:
+                    raise
+                wait = rate_limit_wait_seconds(exc)
+                logger.warning(
+                    f"[rate-limit] Groq 429 ({attempt}/{max_waits}); waiting {wait:.1f}s before retrying"
+                )
+                time.sleep(wait)
+        raise RuntimeError("unreachable")
+
+    return wrapper
 
 
 class GroqLLMClient:
@@ -59,17 +108,24 @@ class GroqLLMClient:
 
         self.model = model or settings.GROQ_MODEL
         self.structured_method = structured_method or settings.GROQ_STRUCTURED_METHOD
+        extra: dict[str, Any] = {}
+        # reasoning_effort is only valid for reasoning models (gpt-oss); "low"
+        # keeps token usage (and free-tier rate-limit pressure) down.
+        if settings.GROQ_REASONING_EFFORT and "gpt-oss" in self.model:
+            extra["reasoning_effort"] = settings.GROQ_REASONING_EFFORT
         self._chat = ChatGroq(
             model=self.model,
             api_key=api_key or settings.GROQ_API_KEY,
             temperature=settings.GROQ_TEMPERATURE if temperature is None else temperature,
             timeout=settings.GROQ_TIMEOUT_SECONDS,
-            max_retries=0,  # retries are handled by our own backoff decorator
+            max_retries=0,  # retries are handled by our own backoff decorators
+            **extra,
         )
         attempts = max_attempts or settings.LLM_MAX_ATTEMPTS
         backoff = retry(max_attempts=attempts, delay=2.0, exceptions=_transient_errors())
-        self._invoke_structured = backoff(self._invoke_structured_once)
-        self._invoke_text = backoff(self._invoke_text_once)
+        waits = settings.RATE_LIMIT_MAX_WAITS
+        self._invoke_structured = backoff(_rate_limited(self._invoke_structured_once, waits))
+        self._invoke_text = backoff(_rate_limited(self._invoke_text_once, waits))
 
     def _invoke_structured_once(self, schema: type[T], system: str, user: str) -> T:
         kwargs = {"strict": True} if self.structured_method == "json_schema" else {}

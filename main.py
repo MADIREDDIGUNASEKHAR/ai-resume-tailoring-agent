@@ -149,8 +149,18 @@ def print_summary(results: list[JobResult]) -> None:
     logger.info(border)
 
 
+def _force_utf8_console() -> None:
+    """Windows consoles/redirects default to a legacy codepage that cannot print
+    box-drawing characters; switch stdout/stderr to UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> int:
     """Returns 0 if no job failed, 1 otherwise."""
+    _force_utf8_console()
     logger.info("═" * 60)
     logger.info(f"NextRoundAI – starting (model={settings.GROQ_MODEL}, DRY_RUN={settings.DRY_RUN})")
     logger.info("═" * 60)

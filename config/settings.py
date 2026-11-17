@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     GROQ_TEMPERATURE: float = 0.3
     GROQ_TIMEOUT_SECONDS: float = 120.0
     LLM_MAX_ATTEMPTS: int = 3
+    # Groq free tier has low tokens-per-minute limits; on 429 we wait as long as
+    # the API asks, up to this many times per call.
+    RATE_LIMIT_MAX_WAITS: int = 6
+    # Only applied to reasoning models (gpt-oss): low | medium | high | "" (unset)
+    GROQ_REASONING_EFFORT: str = "low"
 
     # ── Agent behaviour ───────────────────────────────────────────────────────
     MATCH_THRESHOLD: int = 75

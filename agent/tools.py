@@ -21,9 +21,17 @@ from agent.schemas import AtsScore, FabricationReport, JobRequirements
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+_UNICODE_HYPHENS = re.compile("[‐‑‒–—−]")
+
+
+def unify_hyphens(text: str) -> str:
+    """LLMs often emit non-breaking/en/em hyphens; map them all to ASCII '-'."""
+    return _UNICODE_HYPHENS.sub("-", text)
+
+
 def _normalize(text: str) -> str:
     """Lowercase, treat hyphens/underscores as spaces, collapse whitespace."""
-    text = text.lower().replace("–", "-").replace("—", "-")
+    text = unify_hyphens(text.lower())
     text = re.sub(r"[-_]", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -33,8 +41,11 @@ def contains_term(text: str, term: str) -> bool:
     norm_term = _normalize(term)
     if not norm_term:
         return False
-    pattern = r"(?<![a-z0-9])" + re.escape(norm_term) + r"(?![a-z0-9])"
-    if re.search(pattern, _normalize(text)):
+    norm_text = _normalize(text)
+    # Singular/plural tolerant: "REST API" matches "REST APIs" and vice versa.
+    stem = norm_term[:-1] if len(norm_term) > 3 and norm_term.endswith("s") else norm_term
+    pattern = r"(?<![a-z0-9])" + re.escape(stem) + r"(?:s|es)?(?![a-z0-9])"
+    if re.search(pattern, norm_text):
         return True
     # Tolerate dotted acronyms / punctuation differences ("B.S." vs "BS").
     compact_term = re.sub(r"[.\s]", "", norm_term)
@@ -219,18 +230,18 @@ def _skill_terms(text: str) -> list[str]:
     return dedupe([t for t in found if _normalize(t).strip(".") not in _IGNORE_WORDS])
 
 
-def _line_start_tokens(text: str) -> set[str]:
-    """First word of each line / sentence (capitalised for grammatical reasons)."""
-    starts: set[str] = set()
-    for segment in re.split(r"[\n.!?:;|•]+", text):
-        words = re.sub(r"^[\s\-*•\d.)(]+", "", segment).split()
-        if words:
-            starts.add(words[0].strip(",()").lower())
-    return starts
+# Deliberately excludes "|" and "-": "Engineer | Google" must still be checked.
+_SENTENCE_BOUNDARY = re.compile(r"[.!?:;]\s*$")
+
+
+def _at_sentence_start(line: str, pos: int) -> bool:
+    """True if the word at *pos* is the first word of the line/bullet or follows
+    sentence punctuation, i.e. it is capitalised for grammatical reasons."""
+    prefix = line[:pos]
+    return not re.search(r"[A-Za-z0-9]", prefix) or bool(_SENTENCE_BOUNDARY.search(prefix))
 
 
 def _proper_nouns(text: str) -> list[str]:
-    starts = _line_start_tokens(text)
     nouns: list[str] = []
     for line in text.splitlines():
         stripped = line.strip()
@@ -240,23 +251,64 @@ def _proper_nouns(text: str) -> list[str]:
         for m in _CAPITALIZED.finditer(stripped):
             word = m.group(1)
             low = word.lower()
-            if low in _IGNORE_WORDS or word.isupper():
+            if len(word) < 3 or low in _IGNORE_WORDS or word.isupper():
                 continue
-            if low in starts and m.start() == 0:
+            if _at_sentence_start(stripped, m.start()):
                 continue
             nouns.append(word)
     return dedupe(nouns)
+
+
+# Equivalent spellings: a tailored term is supported if any alias is in the original.
+_ALIASES: dict[str, tuple[str, ...]] = {
+    "restful": ("rest",),
+    "rest api": ("restful",),
+    "rest apis": ("restful",),
+    "nodejs": ("node.js", "node"),
+    "node.js": ("nodejs", "node"),
+    "postgres": ("postgresql",),
+    "postgresql": ("postgres",),
+    "k8s": ("kubernetes",),
+    "kubernetes": ("k8s",),
+    "golang": ("go",),
+    "js": ("javascript",),
+    "ts": ("typescript",),
+    "sklearn": ("scikit-learn",),
+    "scikit-learn": ("sklearn",),
+    "hugging face": ("huggingface",),
+    "gcp": ("google cloud",),
+    "google cloud": ("gcp",),
+}
+
+
+def _supported(original: str, term: str) -> bool:
+    if contains_term(original, term):
+        return True
+    return any(contains_term(original, alias) for alias in _ALIASES.get(_normalize(term), ()))
+
+
+def _drop_fragments(skills: list[str]) -> list[str]:
+    """Drop tokens that are just parts of another reported term (CI, CD of CI/CD)."""
+    parts = {
+        p
+        for s in skills
+        if re.search(r"[/\s]", s)
+        for p in re.split(r"[/\s]+", _normalize(s))
+        if p
+    }
+    return [s for s in skills if re.search(r"[/\s]", s) or _normalize(s) not in parts]
 
 
 def find_unsupported_claims(original_resume: str, tailored_resume: str) -> FabricationReport:
     """Return everything in *tailored_resume* that has no support in *original_resume*:
     skills, proper nouns (employers/schools), degrees, certifications, years and
     'N+ years' durations. Reordering/rephrasing existing content passes."""
-    orig = original_resume
+    orig = unify_hyphens(original_resume)
+    tailored_resume = unify_hyphens(tailored_resume)
 
-    skills = [s for s in _skill_terms(tailored_resume) if not contains_term(orig, s)]
+    skills = _drop_fragments([s for s in _skill_terms(tailored_resume) if not _supported(orig, s)])
 
-    names = [n for n in _proper_nouns(tailored_resume) if not contains_term(orig, n)]
+    names = [n for n in _proper_nouns(tailored_resume) if not _supported(orig, n)]
     # Avoid double-reporting a term already listed as a skill.
     skill_keys = {_normalize(s) for s in skills}
     names = [n for n in names if _normalize(n) not in skill_keys]
