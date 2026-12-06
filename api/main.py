@@ -4,7 +4,7 @@ NextRoundAI HTTP API.
     uvicorn api.main:app --reload
 
 Endpoints
-  POST /runs                    upload resume DOCX + job description (or job id) -> run_id
+  POST /runs                    upload resume (.docx or .pdf) + job description (or job id) -> run_id
   GET  /runs/{run_id}           current state
   GET  /runs/{run_id}/events    SSE: node-by-node progress (closes when the run pauses or ends)
   POST /runs/{run_id}/approve   resume from the approval interrupt (optional edited resume)
@@ -46,7 +46,9 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-_ALLOWED_UPLOAD_TYPES = {DOCX_MIME, "application/octet-stream", ""}
+_ALLOWED_UPLOAD_TYPES = {DOCX_MIME, "application/pdf", "application/octet-stream", ""}
+# extension -> (file signature, error code). DOCX files are zip archives.
+_UPLOAD_KINDS = {".docx": (b"PK", "invalid_docx"), ".pdf": (b"%PDF", "invalid_pdf")}
 _RUN_ID = re.compile(r"^[0-9a-f]{32}$")
 _MIN_JD_CHARS, _MAX_JD_CHARS = 50, 20_000
 _TERMINAL = {"awaiting_approval", "completed", "rejected", "failed"}
@@ -132,25 +134,26 @@ def create_app(graph: CompiledStateGraph | None = None) -> FastAPI:
         )
 
     async def read_upload(resume: UploadFile, run_id: str) -> str:
-        if not (resume.filename or "").lower().endswith(".docx") or (
-            (resume.content_type or "") not in _ALLOWED_UPLOAD_TYPES
-        ):
-            raise ApiError(415, "unsupported_file_type", "Resume must be a .docx file.")
+        ext = os.path.splitext((resume.filename or "").lower())[1]
+        if ext not in _UPLOAD_KINDS or (resume.content_type or "") not in _ALLOWED_UPLOAD_TYPES:
+            raise ApiError(415, "unsupported_file_type", "Resume must be a .docx or .pdf file.")
+        signature, code = _UPLOAD_KINDS[ext]
         max_bytes = int(settings.MAX_UPLOAD_MB * 1024 * 1024)
         data = await resume.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ApiError(413, "file_too_large", f"Resume must be at most {settings.MAX_UPLOAD_MB} MB.")
-        if not data.startswith(b"PK"):  # DOCX files are zip archives
-            raise ApiError(400, "invalid_docx", "File is not a valid .docx document.")
-        path = os.path.join(ensure_dir(settings.UPLOAD_DIR), f"{run_id}.docx")
+        if not data.startswith(signature):
+            raise ApiError(400, code, f"File is not a valid {ext} document.")
+        path = os.path.join(ensure_dir(settings.UPLOAD_DIR), f"{run_id}{ext}")
         with open(path, "wb") as fh:
             fh.write(data)
         try:
             text = await run_in_threadpool(read_resume, path)
-        except Exception as exc:  # noqa: BLE001 - python-docx raises various errors
-            raise ApiError(400, "invalid_docx", "Could not read the .docx document.") from exc
+        except Exception as exc:  # noqa: BLE001 - python-docx/pypdf raise various errors
+            raise ApiError(400, code, f"Could not read the {ext} document.") from exc
         if len(text.strip()) < 100:
-            raise ApiError(400, "resume_too_short", "Resume has too little text to tailor.")
+            hint = " Scanned (image-only) PDFs are not supported." if ext == ".pdf" else ""
+            raise ApiError(400, "resume_too_short", "Resume has too little text to tailor." + hint)
         return text
 
     def resolve_job(run_id: str, job_description: str | None, job_id: int | None,
@@ -183,7 +186,7 @@ def create_app(graph: CompiledStateGraph | None = None) -> FastAPI:
 
     @app.post("/runs", status_code=202, response_model=RunCreated)
     async def create_run(
-        resume: UploadFile = File(..., description="Resume as .docx"),
+        resume: UploadFile = File(..., description="Resume as .docx or .pdf"),
         job_description: str | None = Form(None),
         job_id: int | None = Form(None),
         job_title: str = Form("Target Role", min_length=1, max_length=200),

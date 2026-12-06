@@ -5,7 +5,7 @@ import time
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
-from helpers import FABRICATED, ORIGINAL, FakeLLM
+from helpers import FABRICATED, ORIGINAL, FakeLLM, make_blank_pdf, make_text_pdf
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent.graph import build_graph
@@ -124,8 +124,25 @@ def test_unknown_job_id(client):
     assert_error(post_run(client, data={"job_id": "999"}), 404, "job_not_found")
 
 
-def test_rejects_non_docx_extension(client):
-    assert_error(post_run(client, filename="resume.pdf"), 415, "unsupported_file_type")
+def test_rejects_unsupported_extension(client):
+    assert_error(post_run(client, filename="resume.txt"), 415, "unsupported_file_type")
+
+
+def test_create_run_with_pdf(client):
+    state = start_and_wait(client, docx=make_text_pdf(ORIGINAL), filename="resume.pdf")
+    assert state["status"] == "awaiting_approval"
+    assert state["original_resume"].startswith("Jane Doe")
+
+
+@pytest.mark.parametrize("payload", [make_text_pdf(ORIGINAL)[:200], b"PK not a pdf"])
+def test_rejects_invalid_pdf(client, payload):
+    assert_error(post_run(client, docx=payload, filename="resume.pdf"), 400, "invalid_pdf")
+
+
+def test_rejects_scanned_pdf(client):
+    response = post_run(client, docx=make_blank_pdf(), filename="scan.pdf")
+    assert_error(response, 400, "resume_too_short")
+    assert "Scanned" in response.json()["error"]["message"]
 
 
 def test_rejects_large_file(client, monkeypatch):

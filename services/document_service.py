@@ -12,6 +12,7 @@ import re
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Inches, Pt, RGBColor
+from pypdf import PdfReader
 
 from config.settings import settings
 from models.job_model import Job
@@ -30,7 +31,7 @@ _SECTION_KEYWORDS = (
 
 def read_resume(path: str | None = None) -> str:
     """
-    Extract the full text from the candidate's DOCX resume.
+    Extract the full text from the candidate's resume (.docx or .pdf).
     Returns a single string with paragraphs separated by newlines.
     Raises FileNotFoundError if the file is missing.
     """
@@ -39,6 +40,8 @@ def read_resume(path: str | None = None) -> str:
         raise FileNotFoundError(f"Resume file not found: {path}")
 
     logger.info(f"Reading resume from: {path}")
+    if path.lower().endswith(".pdf"):
+        return _read_pdf(path)
     doc = Document(path)
     lines: list[str] = []
 
@@ -57,6 +60,22 @@ def read_resume(path: str | None = None) -> str:
 
     resume_text = "\n".join(lines)
     logger.info(f"Extracted {len(lines)} paragraph(s) / {len(resume_text)} chars from resume.")
+    return resume_text
+
+
+def _read_pdf(path: str) -> str:
+    """Extract text from a text-based PDF. Scanned (image-only) PDFs yield
+    little or no text; callers should check the length of the result."""
+    reader = PdfReader(path)
+    if reader.is_encrypted and not reader.decrypt(""):
+        raise ValueError("PDF is password-protected.")
+    lines: list[str] = []
+    for page in reader.pages:
+        for line in (page.extract_text() or "").splitlines():
+            if line.strip():
+                lines.append(line.strip())
+    resume_text = "\n".join(lines)
+    logger.info(f"Extracted {len(lines)} line(s) / {len(resume_text)} chars from PDF.")
     return resume_text
 
 

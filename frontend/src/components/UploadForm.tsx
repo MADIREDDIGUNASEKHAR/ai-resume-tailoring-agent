@@ -27,8 +27,8 @@ export function UploadForm({ busy, onSubmit }: { busy: boolean; onSubmit: (v: Up
     <form className="card form" onSubmit={submit}>
       <h2>New tailoring run</h2>
       <label>
-        Resume (.docx)
-        <input type="file" accept=".docx" onChange={(e) => setResume(e.target.files?.[0] ?? null)} />
+        Resume (.docx or .pdf)
+        <input type="file" accept=".docx,.pdf" onChange={(e) => setResume(e.target.files?.[0] ?? null)} />
       </label>
       <div className="row">
         <label>
