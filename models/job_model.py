@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 class Job(BaseModel):
     """Represents a single job posting with all relevant metadata."""
 
-    id: int
+    id: int | str  # int for jobs from data/, the run id for API runs
     title: str
     company: str
     description: str

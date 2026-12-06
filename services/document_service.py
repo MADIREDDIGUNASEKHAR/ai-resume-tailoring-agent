@@ -82,7 +82,8 @@ def save_resume(tailored_text: str, job: Job) -> str:
     """
     ensure_dir(settings.OUTPUT_DIR)
 
-    filename = sanitize_filename(f"resume_{job.safe_filename_part()}.docx")
+    # Job id in the name keeps concurrent API runs for the same role from colliding.
+    filename = sanitize_filename(f"resume_{job.id}_{job.safe_filename_part()}.docx")
     output_path = os.path.join(settings.OUTPUT_DIR, filename)
 
     doc = Document()

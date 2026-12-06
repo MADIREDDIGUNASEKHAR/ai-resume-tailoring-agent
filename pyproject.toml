@@ -16,3 +16,7 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's parameter declarations are meant to be used as defaults.
+extend-immutable-calls = ["fastapi.File", "fastapi.Form", "fastapi.Body"]

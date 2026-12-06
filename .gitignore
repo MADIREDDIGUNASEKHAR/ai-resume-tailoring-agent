@@ -13,3 +13,4 @@ output/checkpoints.sqlite*
 .pytest_cache/
 .ruff_cache/
 .vscode/
+output/uploads/

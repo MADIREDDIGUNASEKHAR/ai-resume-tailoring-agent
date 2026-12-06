@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     CHECKPOINTER: Literal["sqlite", "memory"] = "sqlite"
     CHECKPOINT_DB: str = os.path.join(_BASE_DIR, "output", "checkpoints.sqlite")
 
+    # ── API ───────────────────────────────────────────────────────────────────
+    CORS_ORIGINS: str = "http://localhost:5173"  # comma-separated
+    MAX_UPLOAD_MB: float = 2.0
+    API_MAX_CONCURRENT_RUNS: int = 2
+
     # ── Email ─────────────────────────────────────────────────────────────────
     EMAIL_USER: str = ""
     EMAIL_PASSWORD: str = ""
@@ -61,6 +66,7 @@ class Settings(BaseSettings):
     DATA_DIR: str = os.path.join(_BASE_DIR, "data")
     OUTPUT_DIR: str = os.path.join(_BASE_DIR, "output", "resumes")
     OUTBOX_DIR: str = os.path.join(_BASE_DIR, "output", "outbox")
+    UPLOAD_DIR: str = os.path.join(_BASE_DIR, "output", "uploads")
 
     EXCEL_FILE: str = os.path.join(_BASE_DIR, "data", "option2_job_links.xlsx")
     JSON_FILE: str = os.path.join(_BASE_DIR, "data", "option2_jobs.json")
