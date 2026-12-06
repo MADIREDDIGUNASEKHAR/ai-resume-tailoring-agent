@@ -57,9 +57,17 @@ class FabricationReport(BaseModel):
     degrees: list[str] = Field(default_factory=list)
     certifications: list[str] = Field(default_factory=list)
     dates: list[str] = Field(default_factory=list, description="Years / durations.")
+    misattributed: list[str] = Field(
+        default_factory=list,
+        description="Skills placed under a job/project whose original entry never mentions them, "
+        "as 'Skill → entry header'.",
+    )
 
     def all_items(self) -> list[str]:
-        return [*self.skills, *self.names, *self.degrees, *self.certifications, *self.dates]
+        return [
+            *self.skills, *self.names, *self.degrees, *self.certifications, *self.dates,
+            *self.misattributed,
+        ]
 
 
 class ApprovalDecision(BaseModel):

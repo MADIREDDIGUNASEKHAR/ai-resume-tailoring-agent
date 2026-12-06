@@ -7,6 +7,7 @@ const CATEGORIES: [Category, string][] = [
   ["degrees", "Degrees"],
   ["certifications", "Certifications"],
   ["dates", "Dates"],
+  ["misattributed", "Skills moved to a job/project that never used them"],
 ];
 
 function Chips({ items, tone }: { items: string[]; tone: "ok" | "warn" | "muted" }) {

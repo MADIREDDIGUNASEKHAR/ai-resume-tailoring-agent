@@ -90,7 +90,7 @@ Software Engineer | Acme Corp
 2021 - 2023
 - Designed and shipped REST APIs using FastAPI backed by PostgreSQL
 - Used Docker to containerize services; automated CI/CD via GitHub Actions
-- Front‑end integration: consumed APIs from Node.js clients
+- Front‑end integration: REST APIs with FastAPI for internal dashboards
 EDUCATION
 B.S. Computer Science, State University, 2020
 """
@@ -137,3 +137,44 @@ def test_skill_gap_tool_invoke_returns_dict():
     result = skill_gap_check.invoke({"original_resume": ORIGINAL, "tailored_resume": ORIGINAL})
     assert result["passed"] is True
     assert set(result) >= {"skills", "names", "degrees", "certifications", "dates"}
+
+
+# ── per-job check: skills moved between jobs/projects ────────────────────────
+
+TWO_JOBS = """Jane Doe
+EXPERIENCE
+Software Engineer | Acme Corp
+2021 - 2023
+- Built REST APIs with FastAPI
+- Wrote tests with pytest
+Data Intern | Globex
+2020 - 2021
+- Built dashboards with PostgreSQL and Docker
+SKILLS
+Python, FastAPI, PostgreSQL, Docker, pytest
+"""
+
+
+def test_skill_moved_to_another_job_is_flagged():
+    moved = TWO_JOBS.replace("- Wrote tests with pytest", "- Wrote tests with pytest; stored data in PostgreSQL")
+    report = find_unsupported_claims(TWO_JOBS, moved)
+    assert report.misattributed == ["postgresql → Software Engineer | Acme Corp"]
+    assert not report.passed
+    assert report.skills == []  # PostgreSQL exists in the resume, so the global check alone misses it
+
+
+def test_reordered_jobs_and_reformatted_header_pass():
+    tailored = """Jane Doe
+EXPERIENCE
+Data Intern - Globex (2020 - 2021)
+- Built PostgreSQL dashboards, containerized with Docker
+Software Engineer, Acme Corp | 2021 - 2023
+- Wrote pytest tests
+- Built FastAPI REST APIs
+"""
+    assert find_unsupported_claims(TWO_JOBS, tailored).misattributed == []
+
+
+def test_skills_section_is_not_checked_per_job():
+    tailored = TWO_JOBS.replace("Python, FastAPI, PostgreSQL, Docker, pytest", "Docker, PostgreSQL, Python")
+    assert find_unsupported_claims(TWO_JOBS, tailored).passed

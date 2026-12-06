@@ -219,7 +219,7 @@ _IGNORE_WORDS: frozenset[str] = frozenset(
         "architected", "engineered", "spearheaded", "drove", "owned", "mentored",
         "results", "driven", "detail", "oriented", "passionate", "experienced",
         "strong", "proven", "skilled", "proficient", "familiar", "expertise",
-        "ats", "n/a", "na", "etc", "eg", "ie", "us", "usa", "uk", "it",
+        "ats", "n/a", "na", "etc", "eg", "ie", "us", "usa", "uk", "it", "api", "apis",
     )
 )
 
@@ -299,6 +299,98 @@ def _drop_fragments(skills: list[str]) -> list[str]:
     return [s for s in skills if re.search(r"[/\s]", s) or _normalize(s) not in parts]
 
 
+# ── Per-entry check: skills moved into a job/project that never used them ────
+
+_ENTRY_SEPARATOR = re.compile(r"\s[|–—•]\s|\s-\s|\s{2,}")
+_HEADING_WORDS = frozenset(
+    "summary professional profile objective skills technical core competencies experience work "
+    "employment history projects personal education certifications certification activities awards "
+    "publications languages interests volunteer volunteering relevant selected key achievements "
+    "and &".split()
+)
+_BULLET_PREFIX = re.compile(r"^\s*[-*•]\s")
+
+
+def _is_heading(line: str) -> bool:
+    words = re.sub(r"[:/]", " ", line.lower()).split()
+    if not words or len(words) > 4:
+        return False
+    return all(w in _HEADING_WORDS for w in words) or (line.isupper() and len(words) <= 3)
+
+
+def _identity(line: str) -> frozenset[str]:
+    """Distinctive words of an entry header (no dates, numbers or generic words)."""
+    words = re.findall(r"[a-z][a-z0-9.&'+#]*", unify_hyphens(line.lower()))
+    return frozenset(w.strip(".") for w in words if len(w) >= 3 and w.strip(".") not in _IGNORE_WORDS)
+
+
+def _entries(text: str, anchor_test) -> list[tuple[str, frozenset[str], str]]:
+    """Split *text* into (header, identity, body) blocks. A block runs from an
+    anchor line to the next anchor or section heading; text outside blocks
+    (summary, skills list, …) is ignored."""
+    blocks: list[tuple[str, frozenset[str], str]] = []
+    header, ident, body = "", frozenset(), []  # type: ignore[var-annotated]
+
+    def close() -> None:
+        if header:
+            blocks.append((header, ident, "\n".join(body)))
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _is_heading(line):
+            close()
+            header, ident, body = "", frozenset(), []
+        elif anchor_test(line):
+            close()
+            header, ident, body = line, _identity(line), [line]
+        elif header:
+            body.append(line)
+    close()
+    return blocks
+
+
+def _original_anchor(line: str) -> bool:
+    # Entry headers look like "Title | Company" or "Project – description".
+    return bool(_ENTRY_SEPARATOR.search(line)) and len(_identity(line)) >= 2 and len(line) <= 160
+
+
+def find_misattributed_skills(original_resume: str, tailored_resume: str) -> list[str]:
+    """Skills that appear under a job/project in the tailored resume although the
+    same job/project in the original never mentions them."""
+    originals = _entries(original_resume, _original_anchor)
+    if not originals:
+        return []
+
+    def match(line: str) -> tuple[str, frozenset[str], str] | None:
+        if _BULLET_PREFIX.match(line) or len(line.split()) > 15:
+            return None
+        ident = _identity(line)
+        best, best_score = None, 0.0
+        for entry in originals:
+            shared = len(ident & entry[1])
+            score = shared / max(len(ident | entry[1]), 1)
+            if shared >= 2 and score > best_score:
+                best, best_score = entry, score
+        return best if best_score >= 0.5 else None
+
+    flagged: list[str] = []
+    for header, _, body in _entries(tailored_resume, lambda ln: match(ln) is not None):
+        original = match(header)
+        # Skip entries with nothing under their header in the original: that
+        # signals broken extraction order, and checking would give false flags.
+        if original is None or len(original[2].splitlines()) < 2:
+            continue
+        seen: set[str] = set()
+        for skill in _drop_fragments(_skill_terms(body)):
+            key = re.sub(r"[.\s]", "", skill.lower())  # node.js / nodejs are one skill
+            if key not in seen and not _supported(original[2], skill):
+                seen.add(key)
+                flagged.append(f"{skill} → {original[0]}")
+    return dedupe(flagged)
+
+
 def find_unsupported_claims(original_resume: str, tailored_resume: str) -> FabricationReport:
     """Return everything in *tailored_resume* that has no support in *original_resume*:
     skills, proper nouns (employers/schools), degrees, certifications, years and
@@ -343,6 +435,7 @@ def find_unsupported_claims(original_resume: str, tailored_resume: str) -> Fabri
         degrees=dedupe(degrees),
         certifications=dedupe(certifications),
         dates=dedupe(dates),
+        misattributed=find_misattributed_skills(orig, tailored_resume),
     )
     report.passed = not report.all_items()
     return report

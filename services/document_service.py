@@ -71,9 +71,13 @@ def _read_pdf(path: str) -> str:
         raise ValueError("PDF is password-protected.")
     lines: list[str] = []
     for page in reader.pages:
-        for line in (page.extract_text() or "").splitlines():
-            if line.strip():
-                lines.append(line.strip())
+        # "layout" mode orders text by position on the page; the default mode
+        # follows drawing order, which some generators use to emit all bold
+        # headings before the body text (headers detached from their bullets).
+        for line in (page.extract_text(extraction_mode="layout") or "").splitlines():
+            line = re.sub(r"\s{2,}", "  ", line.strip())
+            if line:
+                lines.append(line)
     resume_text = "\n".join(lines)
     logger.info(f"Extracted {len(lines)} line(s) / {len(resume_text)} chars from PDF.")
     return resume_text

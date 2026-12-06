@@ -19,6 +19,7 @@ export interface FabricationReport {
   degrees: string[];
   certifications: string[];
   dates: string[];
+  misattributed: string[];
 }
 
 export interface RunState {
