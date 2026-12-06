@@ -1,0 +1,33 @@
+# Local stack: API on http://localhost:8000, UI on http://localhost:5173
+#   docker compose up --build
+# Secrets (GROQ_API_KEY, email) come from your local .env, which is never copied into images.
+# Postgres checkpointer instead of SQLite:
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+
+services:
+  api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CORS_ORIGINS: http://localhost:5173
+      CHECKPOINTER: sqlite
+    ports:
+      - "8000:8000"
+    volumes:
+      - api-output:/app/output   # checkpoints, DOCX files, email drafts, uploads
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: http://localhost:8000   # as seen from your browser
+    ports:
+      - "5173:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  api-output:

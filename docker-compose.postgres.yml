@@ -1,0 +1,29 @@
+# Override: store LangGraph checkpoints in Postgres instead of SQLite.
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+# The credentials below are for this local, unexposed container only.
+
+services:
+  api:
+    environment:
+      CHECKPOINTER: postgres
+      DATABASE_URL: postgresql://nextround:nextround@postgres:5432/nextround
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: nextround
+      POSTGRES_PASSWORD: nextround
+      POSTGRES_DB: nextround
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nextround -d nextround"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg-data:

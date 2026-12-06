@@ -7,7 +7,11 @@ openpyxl==3.1.2
 pydantic==2.14.3
 pydantic-settings==2.16.3
 python-docx==1.1.0
-python-dotenv==1.0.1
+python-dotenv==1.2.4
 fastapi==0.165.2
 python-multipart==0.0.34
 uvicorn==0.55.0
+# Optional Postgres checkpointer (CHECKPOINTER=postgres)
+langgraph-checkpoint-postgres==3.2.1
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3

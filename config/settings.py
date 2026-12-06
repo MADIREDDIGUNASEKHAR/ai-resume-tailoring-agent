@@ -45,8 +45,9 @@ class Settings(BaseSettings):
     DRY_RUN: bool = True
 
     # ── Checkpointing ─────────────────────────────────────────────────────────
-    CHECKPOINTER: Literal["sqlite", "memory"] = "sqlite"
+    CHECKPOINTER: Literal["sqlite", "postgres", "memory"] = "sqlite"
     CHECKPOINT_DB: str = os.path.join(_BASE_DIR, "output", "checkpoints.sqlite")
+    DATABASE_URL: str = ""  # used when CHECKPOINTER=postgres
 
     # ── API ───────────────────────────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:5173"  # comma-separated

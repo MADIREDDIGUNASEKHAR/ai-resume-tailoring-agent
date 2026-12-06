@@ -1,0 +1,14 @@
+# Never send secrets, local environments or generated files to the build
+.env
+.env.*
+.venv/
+.git/
+.github/
+.vscode/
+output/
+frontend/
+tests/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/

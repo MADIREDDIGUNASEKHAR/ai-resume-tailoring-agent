@@ -1,0 +1,56 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Creates the API (Docker web service) and the UI (static site).
+# Secrets are NOT stored here: values marked `sync: false` are entered in the
+# Render dashboard when the Blueprint is first applied.
+#
+# PERSISTENCE CAVEATS (free plan):
+# - The container filesystem is ephemeral: it is wiped on every deploy, restart
+#   and spin-down (free services sleep after ~15 min idle). With CHECKPOINTER=sqlite
+#   that loses paused runs, generated DOCX files, email drafts and uploads.
+# - Live progress events are in memory and a run in progress dies on spin-down.
+# - For durable runs use the Postgres option below (checkpoints survive), and
+#   download the DOCX right after approving: files on disk are still ephemeral.
+#   (A Render persistent disk mounted at /app/output also works, on a paid plan.)
+
+services:
+  - type: web
+    name: nextroundai-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false            # secret: enter in the dashboard
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_STRUCTURED_METHOD
+        value: json_schema
+      - key: DRY_RUN
+        value: "true"          # keep true for a public demo: emails are never sent
+      - key: CORS_ORIGINS
+        sync: false            # the UI's URL, e.g. https://nextroundai-web.onrender.com
+      - key: CHECKPOINTER
+        value: sqlite
+      # ── Postgres option: uncomment these two and the `databases` block below,
+      #    and delete the CHECKPOINTER=sqlite entry above.
+      # - key: CHECKPOINTER
+      #   value: postgres
+      # - key: DATABASE_URL
+      #   fromDatabase:
+      #     name: nextroundai-db
+      #     property: connectionString
+
+  - type: web
+    name: nextroundai-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false            # the API's URL, e.g. https://nextroundai-api.onrender.com
+
+# databases:
+#   - name: nextroundai-db
+#     plan: free               # note: Render's free Postgres expires after 30 days
