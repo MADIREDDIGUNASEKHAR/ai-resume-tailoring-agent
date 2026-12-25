@@ -1,220 +1,128 @@
-# AI Resume Tailoring Agent
+# NextRoundAI: Agentic Resume Tailoring System
 
-An automated pipeline that reads job postings, tailors a candidate's resume for each role using **Groq LLM (Llama3-70B)**, saves individual DOCX files, and dispatches one application email per job.
+A LangGraph agent that analyzes a job description, tailors a resume to it, scores its own output and revises until the match is good enough. A deterministic check flags anything the original resume doesn't support, and nothing is saved or emailed until a person approves it.
 
----
+**Stack:** Python · LangGraph · LangChain · Groq (`gpt-oss-120b`) · FastAPI · React · TypeScript · SQLite / PostgreSQL · Docker
 
-## Why Option 2?
+## Features
 
-I chose Option 2 because it directly aligns with a real problem I have personally faced while applying for jobs. For every job description, I had to manually edit and tailor my resume before applying, which was time-consuming and repetitive.
+- **Bounded revision loop:** revises until the score reaches `MATCH_THRESHOLD` or `MAX_REVISIONS` is used up.
+- **Fabrication guardrail:** flags employers, degrees, certifications, dates and skills missing from the original resume, including skills moved into jobs or projects that never used them.
+- **Human approval:** the run pauses at a LangGraph interrupt. You can approve, edit or reject the result.
+- **Resumable runs:** state is checkpointed in SQLite or PostgreSQL.
+- **Review UI:** live progress over Server-Sent Events and a side-by-side diff.
+- **Safe by default:** with `DRY_RUN=true`, emails are written as `.eml` drafts and never sent.
 
-Around two months ago, I started building an open-source project called **NextRoundAI** to automate this exact process. Since this assignment closely matches that idea, I decided to go with Option 2 as it reflects both my interest and prior hands-on experience.
+## How it works
 
----
-
-## Why Groq?
-
-* ⚡ Extremely fast (~2–3 seconds per request)
-* 🆓 Generous free tier
-* 🧠 High-quality outputs using Llama3 models
-* 🔌 Simple OpenAI-style API integration
-
----
-
-## Project Structure
-
-```
-resume-tailoring-agent/
-├── main.py                    ← Entry point & orchestration
-├── config/
-│   └── settings.py            ← Environment variable loader & validator
-├── services/
-│   ├── parser_service.py      ← Read Excel + JSON, merge into Job objects
-│   ├── document_service.py    ← Read/write DOCX resumes
-│   ├── llm_service.py         ← Groq API calls with prompt engineering
-│   └── email_service.py       ← Gmail SMTP with MIME attachment
-├── models/
-│   └── job_model.py           ← Job dataclass
-├── utils/
-│   ├── logger.py              ← Rotating file + console logging
-│   └── helpers.py             ← retry decorator, filesystem helpers
-├── data/
-│   ├── option2_job_links.xlsx
-│   ├── option2_jobs.json
-│   └── candidate_resume.docx
-├── output/
-│   └── resumes/
-├── .env
-├── .env.example
-├── requirements.txt
-└── README.md
+```mermaid
+flowchart TD
+    A[analyze_job] --> B[tailor_resume] --> C[score_match]
+    C -->|below threshold, revisions left| D[revise_resume]
+    D --> C
+    C -->|threshold met or limit reached| E[fabrication_check]
+    E -->|flagged, first time| D
+    E -->|passed, or already revised once| F{human_approval}
+    F -->|approved| G[save_docx] --> H[send_email]
+    F -->|rejected| I([End])
 ```
 
----
+If the resume is still flagged after its one fabrication revision, the reviewer sees the report and decides.
 
-## Architecture Overview
+## Quick start (Docker)
 
-The project follows a clean modular pipeline:
-
-```
-Excel + JSON → Merge Jobs
-        ↓
-Resume DOCX → Extract Text
-        ↓
-Groq LLM → Tailored Resume
-        ↓
-Save DOCX
-        ↓
-Send Email
-```
-
-Each module has a single responsibility, making the system scalable and easy to maintain.
-
----
-
-## Setup
-
-### 1. Clone / unzip the project
+You need Docker with Compose and a [Groq API key](https://console.groq.com).
 
 ```bash
-cd resume-tailoring-agent
+git clone https://github.com/MADIREDDIGUNASEKHAR/ai-resume-tailoring-agent.git
+cd ai-resume-tailoring-agent
+cp .env.example .env      # then set GROQ_API_KEY
+docker compose up --build
 ```
 
-### 2. Create a virtual environment
+- UI: http://localhost:5173
+- API docs: http://localhost:8000/docs
+
+To store checkpoints in PostgreSQL instead of SQLite:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.postgres.yml up --build
+```
+
+## Local development
+
+**API** (CI runs on Python 3.13)
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+cp .env.example .env           # then set GROQ_API_KEY
+uvicorn api.main:app --reload
 ```
 
-### 3. Install dependencies
+**UI**
 
 ```bash
-pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-
-```bash
+cd frontend
 cp .env.example .env
+npm install
+npm run dev
 ```
 
-Edit `.env`:
+**Command line:** `python main.py` processes the sample jobs in `data/` and asks for approval in the terminal. A skipped job stays paused and resumes on the next run.
 
-| Variable         | Description                   |
-| ---------------- | ----------------------------- |
-| `GROQ_API_KEY`   | From https://console.groq.com |
-| `EMAIL_USER`     | Your Gmail                    |
-| `EMAIL_PASSWORD` | Gmail App Password            |
+## API
 
-👉 Generate App Password: https://myaccount.google.com/apppasswords
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/runs` | Upload a resume (`.docx` or `.pdf`) with a job description or job ID |
+| `GET` | `/runs/{run_id}` | Current state |
+| `GET` | `/runs/{run_id}/events` | Progress stream (SSE) |
+| `POST` | `/runs/{run_id}/approve` | Approve, optionally with an edited resume |
+| `POST` | `/runs/{run_id}/reject` | Reject |
+| `GET` | `/runs/{run_id}/download` | Tailored DOCX, after approval |
+| `GET` | `/health` | Health check |
 
-| Variable       | Value          |
-| -------------- | -------------- |
-| SMTP_SERVER    | smtp.gmail.com |
-| SMTP_PORT      | 587            |
-| RECEIVER_EMAIL | Receiver email |
-| SENDER_NAME    | Your name      |
+## Configuration
 
-⚠️ Gmail requires **App Password**, not normal password.
+The main settings are below. See [`.env.example`](.env.example) for the full list.
 
----
+| Variable | Example value | Purpose |
+| --- | --- | --- |
+| `GROQ_API_KEY` | (required) | Groq API key |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Model |
+| `MATCH_THRESHOLD` | `75` | Score needed to stop revising |
+| `MAX_REVISIONS` | `2` | Limit on score-driven revisions |
+| `DRY_RUN` | `true` | Save email drafts instead of sending |
+| `CHECKPOINTER` | `sqlite` | `sqlite`, `postgres` or `memory` |
 
-### 5. Add input files
+Sending real email also needs the `EMAIL_*`, `SMTP_*` and `RECEIVER_EMAIL` settings. Gmail requires an [App Password](https://myaccount.google.com/apppasswords).
 
-* `option2_job_links.xlsx`
-* `option2_jobs.json`
-* `candidate_resume.docx`
-
----
-
-### 6. Run
+## Tests
 
 ```bash
-python main.py
+ruff check .
+pytest -q
 ```
 
----
+The 62 tests use a fake LLM and an in-memory checkpointer, so they need no API key or network. GitHub Actions runs both commands on every push and pull request.
 
-## How It Works
+## Project layout
 
 ```
-main.py
-  │
-  ├─ parse_jobs()
-  ├─ read_resume()
-  │
-  └─ for each Job:
-       ├─ tailor_resume()  ← Groq
-       ├─ save_resume()
-       └─ send_email()
+agent/      LangGraph graph, nodes, state, LLM client and guardrail tools
+api/        FastAPI app and run manager
+frontend/   React + TypeScript review UI
+services/   Resume and job parsing, DOCX output, email
+config/     Settings
+data/       Sample jobs and resume
+tests/      Pytest suite
+main.py     Command-line runner
+render.yaml Render deployment blueprint
 ```
 
----
+## Limitations
 
-## Uniqueness Guarantee
-
-Each resume is different because:
-
-* Job-specific keyword extraction
-* Prompt engineering with role context
-* Reordering skills and experience
-* Context-aware rewriting
-
----
-
-## Error Handling
-
-* Each job runs independently
-* Failures don’t stop pipeline
-* Retry logic for API & email
-* Detailed logging
-
----
-
-## Output
-
-* 📄 Resumes → `output/resumes/`
-* 📝 Logs → console output
-
----
-
-## Known Issues & Fixes
-
-### ❌ Permission Denied (DOCX)
-
-Cause: File open in Word
-Fix: Close file or overwrite/delete before saving
-
-### ❌ Email Authentication Error
-
-Cause: Gmail security
-Fix: Use App Password
-
----
-
-## Assumptions
-
-* Excel & JSON IDs match
-* Resume is in DOCX format
-* Gmail App Password configured
-* Internet access for Groq API
-
----
-
-## Possible Improvements
-
-| Area          | Improvement             |
-| ------------- | ----------------------- |
-| Output format | Add PDF support         |
-| Parallelism   | Multi-thread processing |
-| UI            | Streamlit dashboard     |
-| Storage       | Upload to cloud         |
-| Testing       | Add unit tests          |
-| File handling | Auto-overwrite files    |
-
----
-
-## Final Overview
-
-“This system automates resume tailoring using a modular pipeline. It combines structured job data with LLM-based content generation using Groq for fast and reliable inference. Each resume is uniquely optimized for ATS by adapting skills, summaries, and experience to match job descriptions.”
+- Scanned (image-only) PDFs are not supported.
+- Uploads are limited to 2 MB by default (`MAX_UPLOAD_MB`).
